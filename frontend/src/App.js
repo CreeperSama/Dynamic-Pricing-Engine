@@ -1,263 +1,481 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import axios from 'axios';
-import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, BarChart, Bar, Cell } from 'recharts';
-import { DollarSign, Calendar, Activity, TrendingUp } from 'lucide-react';
+import {
+  AreaChart, Area, XAxis, YAxis, CartesianGrid,
+  Tooltip, ResponsiveContainer, ReferenceLine
+} from 'recharts';
+import {
+  Search, ExternalLink, AlertCircle, Star, X, Store, SlidersHorizontal
+} from 'lucide-react';
+import './App.css';
+
+const API_URL = process.env.REACT_APP_API_URL || 'http://127.0.0.1:8000';
+
+const formatINR = (val) =>
+  `₹${Number(val || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 const App = () => {
-  const [formData, setFormData] = useState({
-    current_price: 110, comp_1: 100, comp_2: 105, comp_3: 95, product_score: 4.5, holiday: 0
-  });
+  const [productQuery, setProductQuery] = useState('Logitech M185');
+  const [unitCost, setUnitCost] = useState('');
   const [result, setResult] = useState(null);
+  const [selectedComp, setSelectedComp] = useState(null);
+  const [chartMode, setChartMode] = useState('profit'); // 'profit' | 'revenue'
+  const [sortBy, setSortBy] = useState('price_asc'); // 'price_asc' | 'price_desc' | 'rating'
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleCalculate = async () => {
-    const maxPrice = Math.max(formData.current_price, formData.comp_1, formData.comp_2, formData.comp_3);
-    
-    if (maxPrice > 365) {
-      alert("AI Warning: Maximum supported price is $365 based on historical data.");
-      return; 
-    }
-    if (formData.product_score < 3.3 || formData.product_score > 4.5) {
-      alert("AI Warning: Product Score must be between 3.3 and 4.5.");
+  const handleAnalyze = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    if (!productQuery.trim()) {
+      setError('Enter a product name to search.');
       return;
     }
-    if (formData.holiday < 0 || formData.holiday > 4) {
-      alert("AI Warning: Holidays must be between 0 and 4.");
-      return;
+
+    const payload = { product_query: productQuery.trim() };
+    if (unitCost !== '' && Number(unitCost) > 0) {
+      payload.unit_cost = Number(unitCost);
     }
 
     setLoading(true);
     try {
-      const payload = {
-        comp_1: formData.comp_1,
-        comp_2: formData.comp_2,
-        comp_3: formData.comp_3,
-        product_score: formData.product_score,
-        holiday: formData.holiday
-      };
-      const response = await axios.post('https://pricing-engine-backend-78bh.onrender.com/predict', payload);
-      setResult(response.data);
-    } catch (error) {
-      if (error.response && error.response.data && error.response.data.detail) {
-        alert(`Backend Error: ${error.response.data.detail}`);
-      } else {
-        alert("Connection Error: Make sure FastAPI is running on port 8000.");
-      }
+      const { data } = await axios.post(`${API_URL}/analyze`, payload);
+      setResult(data);
+      setSelectedComp(data.competitors?.[0] || null);
+    } catch (err) {
+      const msg = err.response?.data?.detail || `Could not reach backend at ${API_URL}`;
+      setError(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  let lift = null;
-  let barData = [];
-  
-  if (result && result.chart_data) {
-    const closest = result.chart_data.reduce((prev, curr) => 
-      Math.abs(curr.price - formData.current_price) < Math.abs(prev.price - formData.current_price) ? curr : prev
-    );
-    const baselineRevenue = closest.revenue;
-    lift = baselineRevenue > 0 ? (((result.expected_revenue - baselineRevenue) / baselineRevenue) * 100).toFixed(1) : 0;
+  const sortedCompetitors = useMemo(() => {
+    if (!result?.competitors) return [];
+    const list = [...result.competitors];
+    if (sortBy === 'price_asc') list.sort((a, b) => a.price - b.price);
+    if (sortBy === 'price_desc') list.sort((a, b) => b.price - a.price);
+    if (sortBy === 'rating') list.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    return list;
+  }, [result, sortBy]);
 
-    barData = [
-      { name: 'Optimal AI', price: result.recommended_price, color: '#10b981' },
-      { name: 'Current', price: formData.current_price, color: '#94a3b8' },
-      { name: 'Comp 1', price: formData.comp_1, color: '#f43f5e' },
-      { name: 'Comp 2', price: formData.comp_2, color: '#f59e0b' },
-      { name: 'Comp 3', price: formData.comp_3, color: '#3b82f6' }
-    ];
-  }
+  const fallbackThumb =
+    result?.competitors?.find((c) => c.thumbnail)?.thumbnail || '';
 
-  const getInputProps = (key) => {
-    if (key.includes('comp') || key === 'current_price') return { hint: "Max: $365", min: 10, max: 365, step: "0.1" };
-    if (key === 'product_score') return { hint: "Range: 3.3 - 4.5", min: 3.3, max: 4.5, step: "0.1" };
-    if (key === 'holiday') return { hint: "Range: 0 - 4", min: 0, max: 4, step: "1" };
-    return { hint: "", min: 0, max: 100, step: "1" };
+  const getPriceDelta = (compPrice) => {
+    if (!result?.recommended_price) return null;
+    const diff = compPrice - result.recommended_price;
+    if (Math.abs(diff) < 1) return { label: 'Matches optimal', tone: 'neutral' };
+    if (diff > 0) return { label: `+${formatINR(diff)} vs optimal`, tone: 'above' };
+    return { label: `-${formatINR(Math.abs(diff))} vs optimal`, tone: 'below' };
   };
 
   return (
-    <div style={styles.container}>
-      <div style={styles.bgCircle1}></div>
-      <div style={styles.bgCircle2}></div>
+    <div className="workspace">
+      {/* Slim Top Navigation & Search Bar */}
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-name">PriceOptix</span>
+          <span className="brand-region">IN</span>
+        </div>
 
-      <div style={styles.dashboard}>
-        <header style={styles.header}>
-          <div>
-            <h1 style={styles.title}>PriceOptix <span style={styles.badge}>AI Engine</span></h1>
-            <p style={styles.subtitle}>Dynamic Revenue Optimization</p>
+        <form className="search-bar" onSubmit={handleAnalyze}>
+          <div className="search-input-wrap">
+            <Search size={16} className="search-icon" />
+            <input
+              type="text"
+              value={productQuery}
+              onChange={(e) => setProductQuery(e.target.value)}
+              placeholder="Search products (e.g. Logitech M185, iPhone 16 256GB)"
+            />
           </div>
-          <div style={styles.status}>
-            <Activity size={16} color="#00ff88" /> 
-            <span style={{marginLeft: '8px'}}>Live</span>
-          </div>
-        </header>
 
-        {/* --- MOBILE OPTIMIZED GRID --- */}
-        <div style={styles.mainGrid}>
-          
-          <section style={styles.sidebarSection}>
-            <div style={styles.glassCard}>
-              <h3 style={styles.cardTitle}>Market Variables</h3>
-              <div style={styles.inputGroup}>
-                {Object.keys(formData).map((key) => {
-                  const { hint, min, max, step } = getInputProps(key);
-                  return (
-                    <div key={key} style={styles.inputWrapper}>
-                      <label style={{...styles.label, color: key === 'current_price' ? '#6366f1' : '#64748b'}}>
-                        {key === 'holiday' ? <Calendar size={14}/> : <DollarSign size={14}/>} 
-                        {key.replace('_', ' ')}
-                      </label>
-                      
-                      {/* --- STICKY ZERO FIX --- */}
-                      <input
-                        type="number"
-                        min={min}
-                        max={max}
-                        step={step}
-                        value={formData[key] === 0 && key !== 'holiday' ? '' : formData[key]}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setFormData({ ...formData, [key]: val === '' ? '' : parseFloat(val) });
-                        }}
-                        onBlur={(e) => {
-                          if (e.target.value === '') setFormData({ ...formData, [key]: 0 });
-                        }}
-                        style={styles.input}
-                      />
-                      <span style={styles.hintText}>{hint}</span>
+          <div className="cost-input-wrap" title="Optional: Your unit cost in INR">
+            <span className="cost-prefix">Cost ₹</span>
+            <input
+              type="number"
+              min="1"
+              step="any"
+              value={unitCost}
+              onChange={(e) => setUnitCost(e.target.value)}
+              placeholder="Auto"
+            />
+          </div>
+
+          <button type="submit" className="btn-analyze" disabled={loading}>
+            {loading ? 'Analyzing...' : 'Analyze'}
+          </button>
+        </form>
+
+        <div className="topbar-meta">
+          <span className={`status-dot ${loading ? 'busy' : ''}`} />
+          <span>{result ? result.data_source : 'Ready'}</span>
+        </div>
+      </header>
+
+      {error && (
+        <div className="error-strip">
+          <AlertCircle size={15} />
+          <span>{error}</span>
+          <button type="button" className="icon-btn" onClick={() => setError('')}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Docked Two-Pane Body */}
+      <main className="docked-body">
+        {/* LEFT DOCKED PANE: Pricing & Analytics */}
+        <aside className="left-dock">
+          {!result ? (
+            <div className="dock-empty">
+              <p className="dock-empty-title">No product analyzed yet</p>
+              <p className="dock-empty-sub">
+                Search any product above to fetch live Indian store listings and calculate your optimal sell price.
+              </p>
+            </div>
+          ) : (
+            <div className="dock-content">
+              {/* Primary Optimal Price Card */}
+              <section className="panel hero-panel">
+                <div className="hero-top">
+                  <span className="label">Optimal Sell Price</span>
+                  {result.recommended_price <= 1000 && (
+                    <span className="pill-green">0% Referral Tier</span>
+                  )}
+                </div>
+                <div className="hero-price">{formatINR(result.recommended_price)}</div>
+                <div className="benchmark-row">
+                  <span>
+                    Anchor:{' '}
+                    <strong>
+                      {formatINR(
+                        result.market_benchmarks?.market_anchor ??
+                          result.market_benchmarks?.avg_price
+                      )}
+                    </strong>
+                  </span>
+                  <span>
+                    Range: {formatINR(result.market_benchmarks?.min_price)} –{' '}
+                    {formatINR(result.market_benchmarks?.max_price)}
+                  </span>
+                </div>
+              </section>
+
+              {/* Compact 2x2 KPI Grid */}
+              <section className="kpi-grid">
+                <div className="kpi-box">
+                  <span className="label">Expected Profit</span>
+                  <span className="kpi-num green">{formatINR(result.expected_profit)}</span>
+                  <span className="kpi-meta">Est. {result.expected_qty} units</span>
+                </div>
+                <div className="kpi-box">
+                  <span className="label">Net Margin</span>
+                  <span className={`kpi-num ${result.margin_achievable ? '' : 'red'}`}>
+                    {result.net_margin_pct}%
+                  </span>
+                  <span className="kpi-meta">
+                    {result.is_cost_estimated ? 'Est. cost' : 'Your cost'}:{' '}
+                    {formatINR(result.estimated_unit_cost)}
+                  </span>
+                </div>
+                <div className="kpi-box">
+                  <span className="label">Expected Revenue</span>
+                  <span className="kpi-num">{formatINR(result.expected_revenue)}</span>
+                  <span className="kpi-meta">
+                    Max rev @ {formatINR(result.revenue_maximizing_price)}
+                  </span>
+                </div>
+                <div className="kpi-box">
+                  <span className="label">Total Fees / Unit</span>
+                  <span className="kpi-num">
+                    {formatINR(result.fee_breakdown?.total_fee_per_unit)}
+                  </span>
+                  <span className="kpi-meta">Incl. 18% GST</span>
+                </div>
+              </section>
+
+              {/* Plain Pricing Note */}
+              <section className="panel note-panel">
+                <span className="label">Pricing Summary</span>
+                <p className="note-text">{result.strategy_insight}</p>
+              </section>
+
+              {/* Fee Breakdown Table */}
+              {result.fee_breakdown && (
+                <section className="panel">
+                  <span className="label">Marketplace Fee Breakdown (Per Unit)</span>
+                  <div className="fee-list">
+                    <div className="fee-row">
+                      <span>Referral Fee</span>
+                      <span>{formatINR(result.fee_breakdown.referral_fee)}</span>
                     </div>
+                    <div className="fee-row">
+                      <span>Closing Fee</span>
+                      <span>{formatINR(result.fee_breakdown.closing_fee)}</span>
+                    </div>
+                    <div className="fee-row">
+                      <span>Shipping / Logistics</span>
+                      <span>{formatINR(result.fee_breakdown.shipping_fee)}</span>
+                    </div>
+                    <div className="fee-row">
+                      <span>GST on Fees (18%)</span>
+                      <span>{formatINR(result.fee_breakdown.gst_on_fees)}</span>
+                    </div>
+                    <div className="fee-row total">
+                      <span>Total Deductions</span>
+                      <span>{formatINR(result.fee_breakdown.total_fee_per_unit)}</span>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {/* Elasticity Curve */}
+              <section className="panel">
+                <div className="panel-header">
+                  <span className="label">
+                    {chartMode === 'profit' ? 'Profit Curve' : 'Revenue Curve'}
+                  </span>
+                  <div className="segmented">
+                    <button
+                      type="button"
+                      className={chartMode === 'profit' ? 'active' : ''}
+                      onClick={() => setChartMode('profit')}
+                    >
+                      Profit
+                    </button>
+                    <button
+                      type="button"
+                      className={chartMode === 'revenue' ? 'active' : ''}
+                      onClick={() => setChartMode('revenue')}
+                    >
+                      Revenue
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ width: '100%', height: 190 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={result.chart_data}
+                      margin={{ top: 10, right: 8, left: -12, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop
+                            offset="5%"
+                            stopColor={chartMode === 'profit' ? '#137333' : '#1a73e8'}
+                            stopOpacity={0.2}
+                          />
+                          <stop
+                            offset="95%"
+                            stopColor={chartMode === 'profit' ? '#137333' : '#1a73e8'}
+                            stopOpacity={0}
+                          />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e8eaed" />
+                      <XAxis
+                        dataKey="price"
+                        tickFormatter={(v) => `₹${v}`}
+                        fontSize={11}
+                        stroke="#5f6368"
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={(v) => `₹${v}`}
+                        fontSize={11}
+                        stroke="#5f6368"
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        formatter={(val) => [
+                          formatINR(val),
+                          chartMode === 'profit' ? 'Net Profit' : 'Revenue',
+                        ]}
+                        labelFormatter={(label) => `Price: ${formatINR(label)}`}
+                        contentStyle={{
+                          borderRadius: 8,
+                          border: '1px solid #dadce0',
+                          fontSize: 12,
+                        }}
+                      />
+                      <ReferenceLine
+                        x={result.recommended_price}
+                        stroke="#202124"
+                        strokeDasharray="3 3"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey={chartMode}
+                        stroke={chartMode === 'profit' ? '#137333' : '#1a73e8'}
+                        strokeWidth={2}
+                        fill="url(#curveGrad)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            </div>
+          )}
+        </aside>
+
+        {/* RIGHT DOCKED PANE: Google Shopping–Style Listings & Preview */}
+        <section className="right-dock">
+          {!result ? (
+            <div className="right-empty">
+              <Store size={28} strokeWidth={1.5} />
+              <p>Competitor listings and store previews will appear here.</p>
+            </div>
+          ) : (
+            <>
+              {/* Toolbar */}
+              <div className="listings-toolbar">
+                <div className="toolbar-left">
+                  <h2 className="results-heading">
+                    {result.competitors.length} verified listings for “{result.product_query}”
+                  </h2>
+                  <span className="filter-summary">
+                    {result.cleaning_stats.total_fetched} fetched ·{' '}
+                    {result.cleaning_stats.rejected_mismatch} mismatches &{' '}
+                    {result.cleaning_stats.rejected_outliers} outliers removed
+                  </span>
+                </div>
+
+                <div className="toolbar-right">
+                  <SlidersHorizontal size={14} />
+                  <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                    <option value="price_asc">Price: Low to High</option>
+                    <option value="price_desc">Price: High to Low</option>
+                    <option value="rating">Highest Rated</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Docked Listing Preview Card */}
+              {selectedComp && (
+                <div className="preview-drawer">
+                  <div className="preview-thumb">
+                    {selectedComp.thumbnail || fallbackThumb ? (
+                      <img
+                        src={selectedComp.thumbnail || fallbackThumb}
+                        alt={selectedComp.title}
+                      />
+                    ) : (
+                      <div className="thumb-placeholder">
+                        <Store size={24} strokeWidth={1.5} />
+                        <span>{selectedComp.source}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="preview-info">
+                    <div className="preview-meta">
+                      <span className="store-tag">{selectedComp.source}</span>
+                      {selectedComp.rating && (
+                        <span className="rating-tag">
+                          <Star size={12} fill="#fbbc04" color="#fbbc04" />
+                          {selectedComp.rating}
+                        </span>
+                      )}
+                      {selectedComp.match_score && (
+                        <span className="match-tag">{selectedComp.match_score}% match</span>
+                      )}
+                    </div>
+
+                    <h3 className="preview-title">{selectedComp.title}</h3>
+
+                    <div className="preview-price-row">
+                      <span className="preview-price">{formatINR(selectedComp.price)}</span>
+                      {(() => {
+                        const delta = getPriceDelta(selectedComp.price);
+                        return delta ? (
+                          <span className={`delta-chip ${delta.tone}`}>{delta.label}</span>
+                        ) : null;
+                      })()}
+                    </div>
+                  </div>
+
+                  <div className="preview-actions">
+                    {selectedComp.link ? (
+                      <a
+                        className="btn-store"
+                        href={selectedComp.link}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open on {selectedComp.source}
+                        <ExternalLink size={14} />
+                      </a>
+                    ) : (
+                      <span className="no-link">No direct link</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Google Shopping–Style Product Grid */}
+              <div className="shopping-grid">
+                {sortedCompetitors.map((comp, idx) => {
+                  const isSelected =
+                    selectedComp &&
+                    selectedComp.title === comp.title &&
+                    selectedComp.source === comp.source &&
+                    selectedComp.price === comp.price;
+                  const delta = getPriceDelta(comp.price);
+
+                  return (
+                    <article
+                      key={`${comp.source}-${idx}`}
+                      className={`product-card ${isSelected ? 'selected' : ''}`}
+                      onClick={() => setSelectedComp(comp)}
+                    >
+                      <div className="card-media">
+                        {comp.thumbnail || fallbackThumb ? (
+                          <img
+                            src={comp.thumbnail || fallbackThumb}
+                            alt={comp.title}
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="card-media-fallback">
+                            <Store size={22} strokeWidth={1.5} />
+                            <span>{comp.source}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="card-body">
+                        <h4 className="card-title" title={comp.title}>
+                          {comp.title}
+                        </h4>
+
+                        <div className="card-price-row">
+                          <span className="card-price">{formatINR(comp.price)}</span>
+                          {comp.rating && (
+                            <span className="card-rating">
+                              <Star size={11} fill="#fbbc04" color="#fbbc04" />
+                              {comp.rating}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="card-footer">
+                          <span className="card-store">{comp.source}</span>
+                          {delta && <span className={`delta-text ${delta.tone}`}>{delta.label}</span>}
+                        </div>
+                      </div>
+                    </article>
                   );
                 })}
               </div>
-              <button 
-                onClick={handleCalculate} 
-                style={loading ? styles.buttonLoading : styles.button}
-                disabled={loading}
-              >
-                {loading ? "Processing..." : "Optimize Pricing"}
-              </button>
-            </div>
-          </section>
-
-          <section style={styles.analyticsSection}>
-            <div style={styles.metricsGrid}>
-              <div style={styles.metricCard}>
-                <p style={styles.metricLabel}>Optimal Price</p>
-                <h2 style={styles.metricValue}>${result ? result.recommended_price : '--'}</h2>
-              </div>
-              <div style={styles.metricCard}>
-                <p style={styles.metricLabel}>Projected Revenue</p>
-                <h2 style={styles.metricValue}>${result ? result.expected_revenue : '--'}</h2>
-              </div>
-              <div style={{...styles.metricCard, borderBottom: lift > 0 ? '4px solid #10b981' : '1px solid #e2e8f0'}}>
-                <p style={styles.metricLabel}>Revenue Lift</p>
-                <h2 style={{...styles.metricValue, color: lift > 0 ? '#10b981' : '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px'}}>
-                  {lift ? `${lift > 0 ? '+' : ''}${lift}%` : '--'}
-                  {lift > 0 && <TrendingUp size={24} />}
-                </h2>
-              </div>
-            </div>
-
-            {result && (
-              <div style={{ ...styles.glassCard, marginBottom: '24px', borderLeft: '4px solid #00ff88' }}>
-                <h3 style={{ ...styles.cardTitle, marginBottom: '8px' }}>🤖 AI Strategic Insight</h3>
-                <p style={{ color: '#475569', fontSize: '14px', lineHeight: '1.6', margin: 0 }}>
-                  Shifting from your current price (${formData.current_price}) to the optimal price of <strong>${result.recommended_price}</strong> is projected to increase revenue by <strong>{lift}%</strong>. 
-                  {result.recommended_price < formData.comp_1 ? (
-                    <span> This strategy undercuts Competitor 1 to capture maximum volume.</span>
-                  ) : (
-                    <span> Because your product score is strong ({formData.product_score}/5), you command a premium above Competitor 1.</span>
-                  )}
-                </p>
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-              <div style={{ ...styles.chartCard, height: '300px', display: 'flex', flexDirection: 'column' }}>
-                <h3 style={styles.cardTitle}>Revenue Elasticity Curve</h3>
-                {result && result.chart_data ? (
-                  <div style={{ flexGrow: 1, width: '100%', minHeight: '200px' }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={result.chart_data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <defs>
-                          <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#6366f1" stopOpacity={0.8}/>
-                            <stop offset="95%" stopColor="#6366f1" stopOpacity={0}/>
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                        <XAxis dataKey="price" stroke="#94a3b8" fontSize={12} tickFormatter={(val) => `$${val}`} />
-                        <YAxis stroke="#94a3b8" fontSize={12} tickFormatter={(val) => `$${val}`} />
-                        <Tooltip contentStyle={styles.tooltip} formatter={(value) => `$${value.toFixed(2)}`} labelFormatter={(label) => `Price: $${label}`} />
-                        <Area type="monotone" dataKey="revenue" stroke="#6366f1" fillOpacity={1} fill="url(#colorRev)" strokeWidth={3} />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                ) : (
-                  <div style={styles.emptyChart}>Run optimization to visualize demand curve</div>
-                )}
-              </div>
-
-              <div style={{ ...styles.chartCard, height: '300px', display: 'flex', flexDirection: 'column' }}>
-                <h3 style={styles.cardTitle}>Market Positioning</h3>
-                {result ? (
-                  <div style={{ flexGrow: 1, width: '100%', minHeight: '200px' }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={barData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#e2e8f0" />
-                        <XAxis type="number" stroke="#94a3b8" fontSize={12} tickFormatter={(val) => `$${val}`} />
-                        <YAxis dataKey="name" type="category" stroke="#94a3b8" fontSize={12} width={80} />
-                        <Tooltip contentStyle={styles.tooltip} formatter={(value) => `$${value}`} />
-                        <Bar dataKey="price" radius={[0, 4, 4, 0]} barSize={24}>
-                          {barData.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={entry.color} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                ) : (
-                  <div style={styles.emptyChart}>Run optimization to benchmark competitors</div>
-                )}
-              </div>
-            </div>
-          </section>
-        </div>
-      </div>
+            </>
+          )}
+        </section>
+      </main>
     </div>
   );
-};
-
-// --- RESPONSIVE CSS STYLES ---
-const styles = {
-  container: { minHeight: '100vh', background: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', fontFamily: "'Inter', sans-serif", padding: 'clamp(20px, 4vw, 40px) 20px', position: 'relative', overflow: 'hidden' },
-  bgCircle1: { position: 'absolute', top: '-10%', right: '-5%', width: '400px', height: '400px', background: 'radial-gradient(circle, rgba(99,102,241,0.15) 0%, rgba(255,255,255,0) 70%)', borderRadius: '50%', zIndex: 0 },
-  bgCircle2: { position: 'absolute', bottom: '-10%', left: '-5%', width: '500px', height: '500px', background: 'radial-gradient(circle, rgba(16,185,129,0.1) 0%, rgba(255,255,255,0) 70%)', borderRadius: '50%', zIndex: 0 },
-  dashboard: { width: '1100px', maxWidth: '100%', background: 'rgba(255, 255, 255, 0.7)', backdropFilter: 'blur(10px)', borderRadius: '24px', border: '1px solid rgba(255,255,255,0.8)', boxShadow: '0 20px 50px rgba(0,0,0,0.05)', padding: 'clamp(20px, 5vw, 40px)', zIndex: 1 },
-  header: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px', flexWrap: 'wrap', gap: '16px' },
-  title: { margin: 0, fontSize: 'clamp(20px, 4vw, 28px)', color: '#1e293b', fontWeight: 800 },
-  badge: { fontSize: '12px', background: '#6366f1', color: 'white', padding: '4px 12px', borderRadius: '20px', verticalAlign: 'middle', marginLeft: '10px' },
-  subtitle: { margin: '4px 0 0 0', color: '#64748b', fontSize: '14px' },
-  status: { display: 'flex', alignItems: 'center', fontSize: '12px', color: '#64748b', fontWeight: 600, background: '#fff', padding: '6px 12px', borderRadius: '12px', boxShadow: '0 2px 5px rgba(0,0,0,0.05)' },
-  
-  // Responsive layout magic starts here
-  mainGrid: { display: 'flex', flexWrap: 'wrap', gap: '32px' },
-  sidebarSection: { flex: '1 1 320px', minWidth: '280px' },
-  analyticsSection: { flex: '3 1 500px', minWidth: '280px', overflow: 'hidden' },
-  metricsGrid: { display: 'flex', flexWrap: 'wrap', gap: '20px', marginBottom: '24px' },
-  metricCard: { flex: '1 1 180px', background: 'linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%)', padding: '20px', borderRadius: '16px', textAlign: 'center', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', justifyContent: 'center' },
-  
-  glassCard: { background: '#ffffff', borderRadius: '16px', padding: '24px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)' },
-  cardTitle: { marginTop: 0, marginBottom: '20px', fontSize: '16px', color: '#334155' },
-  inputWrapper: { marginBottom: '16px' },
-  label: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', marginBottom: '6px' },
-  input: { width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: '14px', boxSizing: 'border-box' },
-  hintText: { fontSize: '11px', color: '#94a3b8', display: 'block', marginTop: '4px', fontWeight: 500 },
-  button: { width: '100%', padding: '14px', borderRadius: '12px', border: 'none', background: 'linear-gradient(135deg, #6366f1 0%, #4338ca 100%)', color: 'white', fontWeight: 700, cursor: 'pointer', transition: 'transform 0.2s', boxShadow: '0 10px 15px -3px rgba(99, 102, 241, 0.3)' },
-  buttonLoading: { background: '#94a3b8', cursor: 'not-allowed', width: '100%', padding: '14px', borderRadius: '12px', border: 'none', color: 'white' },
-  metricLabel: { margin: 0, fontSize: '12px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' },
-  metricValue: { margin: '8px 0 0 0', fontSize: '28px', color: '#1e293b', fontWeight: 800 },
-  chartCard: { background: '#ffffff', borderRadius: '16px', padding: '24px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)' },
-  emptyChart: { height: '100%', minHeight: '200px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8', border: '2px dashed #e2e8f0', borderRadius: '12px', textAlign: 'center', padding: '20px' },
-  tooltip: { borderRadius: '8px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }
 };
 
 export default App;

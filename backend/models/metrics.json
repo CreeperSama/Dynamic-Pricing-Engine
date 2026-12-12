@@ -1,0 +1,14 @@
+{
+  "rmse": 13.63,
+  "mae": 10.189,
+  "r2": -0.675,
+  "train_rows": 540,
+  "test_rows": 136,
+  "features": [
+    "price_to_avg_comp",
+    "price_to_min_comp",
+    "price_to_max_comp",
+    "product_score",
+    "holiday"
+  ]
+}
